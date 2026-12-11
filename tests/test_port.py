@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
+import collections.abc
 import types
 
 from plumpy.ports import UNSPECIFIED, InputPort, OutputPort, Port, PortNamespace
+from plumpy.processes import Process
 
 from .utils import TestCase
 
@@ -295,6 +297,76 @@ class TestPortNamespace(TestCase):
             validation_error.port,
             self.port_namespace.NAMESPACE_SEPARATOR.join((self.BASE_PORT_NAMESPACE_NAME, 'sub', 'space', 'output')),
         )
+
+        # Invalid nested input should report accurate breadcrumbs without duplicating the namespace name
+        validation_error = self.port_namespace.validate({'sub': {'space': {'nested': {'output': '5'}}}})
+        self.assertIsNotNone(validation_error)
+        self.assertEqual(
+            validation_error.port,
+            self.port_namespace.NAMESPACE_SEPARATOR.join(
+                (self.BASE_PORT_NAMESPACE_NAME, 'sub', 'space', 'nested', 'output')
+            ),
+        )
+
+    def test_port_namespace_validate_dynamic_dict(self):
+        """Test dynamic `PortNamespace` with `valid_type=dict` and dict-compatible types."""
+        port_namespace = PortNamespace('ns', valid_type=dict)
+
+        self.assertIsNone(port_namespace.validate({'a': {'b': 1}, 'b': {'test': 'string'}}))
+        self.assertIsNone(port_namespace.validate({'a': {}}))
+
+        validation_error = port_namespace.validate({'a': 1})
+        self.assertIsNotNone(validation_error)
+        self.assertEqual(validation_error.port, 'ns.a')
+
+        # Tuple valid_type containing `dict`
+        port_namespace_tuple = PortNamespace('ns', valid_type=(dict, int))
+        self.assertIsNone(port_namespace_tuple.validate({'a': {'b': 'str'}, 'c': 5}))
+        self.assertIsNotNone(port_namespace_tuple.validate({'a': 'invalid'}))
+
+        # Superclass of `dict`
+        port_namespace_mapping = PortNamespace('ns', valid_type=collections.abc.Mapping)
+        self.assertIsNone(port_namespace_mapping.validate({'a': {'b': 1}}))
+        self.assertIsNotNone(port_namespace_mapping.validate({'a': 1}))
+
+        # Subclass of `dict`: leaf instances are accepted directly and plain dicts can still nest
+        class CustomDict(dict):
+            pass
+
+        port_namespace_sub = PortNamespace('ns', valid_type=CustomDict)
+        self.assertIsNone(port_namespace_sub.validate({'a': CustomDict(b=1)}))
+        self.assertIsNone(port_namespace_sub.validate({'nested': {'a': CustomDict(b=1)}}))
+        self.assertIsNotNone(port_namespace_sub.validate({'a': {'b': 1}}))
+
+    def test_process_out_dynamic_dict_namespace(self):
+        """Test emitting `dict` outputs into a dynamic output namespace with `valid_type=dict`."""
+
+        class DictOutputProcess(Process):
+            @classmethod
+            def define(cls, spec):
+                super().define(spec)
+                spec.output_namespace('results', valid_type=dict)
+
+            def run(self):
+                self.out('results.a', {'b': 1})
+                self.out('results.b', {'test': 'string'})
+
+        process = DictOutputProcess()
+        outputs = process.execute()
+        self.assertEqual(outputs, {'results': {'a': {'b': 1}, 'b': {'test': 'string'}}})
+
+        class BadDictOutputProcess(Process):
+            @classmethod
+            def define(cls, spec):
+                super().define(spec)
+                spec.output_namespace('results', valid_type=dict)
+
+            def run(self):
+                self.out('results.a', 123)
+
+        bad_process = BadDictOutputProcess()
+        with self.assertRaises(ValueError):
+            bad_process.execute()
 
     def test_port_namespace_required(self):
         """Verify that validation will fail if required port is not specified."""

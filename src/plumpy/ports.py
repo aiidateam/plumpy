@@ -756,13 +756,37 @@ class PortNamespace(collections.abc.MutableMapping, Port):
             return None
 
         if isinstance(port_values, dict):
-            for key, value in port_values.items():
-                result = self.validate_dynamic_ports(value, (*breadcrumbs, self.name, key))
-                if result is not None:
-                    return result
-        elif not isinstance(port_values, self.valid_type):
+            return self._validate_dynamic_port_values(port_values, (*breadcrumbs, self.name))
+
+        if not isinstance(port_values, self.valid_type):
             msg = f'Invalid type {type(port_values)} for dynamic port value: expected {self.valid_type}'
             return PortValidationError(msg, breadcrumbs_to_port(breadcrumbs))
+
+        return None
+
+    def _validate_dynamic_port_values(
+        self, port_values: Mapping[str, Any], breadcrumbs: Sequence[str]
+    ) -> Optional[PortValidationError]:
+        """Recursively validate dynamic port values against ``self.valid_type``.
+
+        If a value already matches ``self.valid_type`` (for example, when ``valid_type=dict``), it is accepted as a
+        leaf value rather than being treated as a nested namespace.
+        """
+        valid_type = self.valid_type
+        if valid_type is None:
+            return None
+
+        for key, value in port_values.items():
+            if isinstance(value, valid_type):
+                continue
+
+            if isinstance(value, dict):
+                result = self._validate_dynamic_port_values(value, (*breadcrumbs, key))
+                if result is not None:
+                    return result
+            else:
+                msg = f'Invalid type {type(value)} for dynamic port value: expected {valid_type}'
+                return PortValidationError(msg, breadcrumbs_to_port((*breadcrumbs, key)))
 
         return None
 
